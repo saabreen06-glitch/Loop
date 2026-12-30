@@ -1,0 +1,209 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  /* "Still With You" rainy midnight blue palette */
+  --color-night: #02050a;
+  --color-obsidian: #050b16;
+  --color-abyss: #0a1426;
+  --color-slate-blue: #10213d;
+  --color-rain-blue: #2563eb;
+  --color-still-blue: #4a8fe7;
+  --color-mist-blue: #93c5fd;
+  --color-ice-blue: #dbeafe;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    min-height: 100dvh;
+    background-color: #02050a;
+    color: #e8f0fe;
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  [role="button"],
+  input[type="range"] {
+    touch-action: manipulation;
+  }
+}
+
+/* Safe area padding for notched phones & Android gesture bars */
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 0.75rem);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.75rem);
+}
+
+/* Smooth vinyl record rotation that pauses cleanly at its current angle */
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-spin {
+  animation: vinyl-spin 22s linear infinite;
+  animation-play-state: paused;
+}
+
+.vinyl-spin[data-playing="true"] {
+  animation-play-state: running;
+  will-change: transform;
+}
+
+/* Subtle breathing halo behind the artwork when actively playing */
+@keyframes rain-halo {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.04);
+  }
+}
+
+.rain-halo {
+  animation: rain-halo 7s ease-in-out infinite;
+  animation-play-state: paused;
+}
+
+.rain-halo[data-playing="true"] {
+  animation-play-state: running;
+  will-change: transform, opacity;
+}
+
+/* Soft slide-up transition for mobile sheets */
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-in {
+  animation: sheet-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Subtle fading rain grooves layered on the vinyl surface */
+.vinyl-grooves {
+  background-image:
+    repeating-radial-gradient(
+      circle at 50% 50%,
+      rgba(255, 255, 255, 0.03) 0px,
+      rgba(255, 255, 255, 0.03) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    radial-gradient(
+      circle at 50% 50%,
+      rgba(4, 10, 20, 0) 32%,
+      rgba(2, 6, 14, 0.55) 68%,
+      rgba(1, 3, 8, 0.92) 100%
+    );
+}
+
+/* Custom midnight-blue range sliders (progress & volume) */
+input[type="range"].loop-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].loop-slider:focus {
+  outline: none;
+}
+
+input[type="range"].loop-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(74, 143, 231, 0.35);
+}
+
+input[type="range"].loop-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--slider-track, rgba(147, 197, 253, 0.18));
+}
+
+input[type="range"].loop-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #dbeafe;
+  margin-top: -5px;
+  border: 2px solid #2563eb;
+  box-shadow: 0 0 12px rgba(74, 143, 231, 0.55);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].loop-slider:hover::-webkit-slider-thumb,
+input[type="range"].loop-slider:active::-webkit-slider-thumb {
+  transform: scale(1.22);
+}
+
+input[type="range"].loop-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--slider-track, rgba(147, 197, 253, 0.18));
+}
+
+input[type="range"].loop-slider::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #dbeafe;
+  border: 2px solid #2563eb;
+  box-shadow: 0 0 12px rgba(74, 143, 231, 0.55);
+}
+
+/* Custom calm scrollbar for desktop library */
+.loop-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.loop-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.loop-scroll::-webkit-scrollbar-thumb {
+  background: rgba(147, 197, 253, 0.14);
+  border-radius: 9999px;
+}
+
+.loop-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(147, 197, 253, 0.28);
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .vinyl-spin,
+  .rain-halo {
+    animation: none !important;
+  }
+  .animate-sheet-in {
+    animation: none !important;
+  }
+}

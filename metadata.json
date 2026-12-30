@@ -1,0 +1,6 @@
+{
+  "name": "Loop",
+  "description": "A quiet, midnight-blue personal audio player built for uninterrupted infinite looping, local playlists, and sleep timers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
