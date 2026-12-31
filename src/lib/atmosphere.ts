@@ -156,8 +156,8 @@ export class AmbienceEngine {
   }
 
   private ensureBuffers(ctx: AudioContext) {
-    if (!this.pinkBuffer) this.pinkBuffer = createPinkNoiseBuffer(ctx, 8);
-    if (!this.brownBuffer) this.brownBuffer = createBrownNoiseBuffer(ctx, 8);
+    if (!this.pinkBuffer) this.pinkBuffer = createPinkNoiseBuffer(ctx, 4);
+    if (!this.brownBuffer) this.brownBuffer = createBrownNoiseBuffer(ctx, 4);
     if (!this.burstBuffer) this.burstBuffer = createShortBurstBuffer(ctx, 0.085);
   }
 
@@ -252,7 +252,7 @@ export class AmbienceEngine {
       g.connect(dest);
     }
 
-    src.start(now, Math.random() * 5);
+    src.start(now, Math.random() * 2.5);
     src.stop(now + swell + roll + 0.2);
     src.onended = () => {
       try {
@@ -268,6 +268,11 @@ export class AmbienceEngine {
 
   async start(volume: number, sound: AmbientSoundId = 'rain') {
     this.targetVolume = Math.max(0, Math.min(1, volume));
+    if (typeof window !== 'undefined') {
+      // Prevent Android WebView's internal audio focus handshake for Web Audio from pausing Loop's own song
+      (window as unknown as { __loopAmbienceGraceUntil?: number }).__loopAmbienceGraceUntil =
+        Date.now() + 2600;
+    }
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -430,7 +435,7 @@ export class AmbienceEngine {
       allNodes.push(surfLp, surfGain);
 
       // Soft cresting shoreline foam wash
-      const foam = addLoopSource(this.pinkBuffer!, 4.0);
+      const foam = addLoopSource(this.pinkBuffer!, 1.6);
       const foamBp = ctx.createBiquadFilter();
       foamBp.type = 'bandpass';
       foamBp.frequency.value = 1150;
@@ -457,7 +462,7 @@ export class AmbienceEngine {
       allNodes.push(hearthLp, hearthGain);
 
       // Subtle rising draft air
-      const draft = addLoopSource(this.pinkBuffer!, 3.4);
+      const draft = addLoopSource(this.pinkBuffer!, 1.4);
       const draftBp = ctx.createBiquadFilter();
       draftBp.type = 'bandpass';
       draftBp.frequency.value = 680;
@@ -530,7 +535,7 @@ export class AmbienceEngine {
       }
       allNodes.push(bpL, gainL);
 
-      const gustR = addLoopSource(this.brownBuffer!, 3.8);
+      const gustR = addLoopSource(this.brownBuffer!, 1.8);
       const bpR = ctx.createBiquadFilter();
       bpR.type = 'bandpass';
       bpR.frequency.value = 680;

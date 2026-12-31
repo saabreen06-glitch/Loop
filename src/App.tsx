@@ -388,10 +388,24 @@ export default function App() {
     }
 
     if (!reverbNodesRef.current && reverbAmount > 0.001) {
+      // Never hijack a remote HTTP stream without CORS via createMediaElementSource (it silences audio)
+      const activeSrc = audio.currentSrc || audio.src || '';
+      const isRemoteHttp =
+        /^https?:\/\//i.test(activeSrc) &&
+        !activeSrc.startsWith(window.location.origin) &&
+        !activeSrc.includes('/_capacitor_file_');
+      if (isRemoteHttp) {
+        showNotice('Reverb works on saved local songs (skipped for remote streams).');
+        return;
+      }
+
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
+
+      (window as unknown as { __loopAmbienceGraceUntil?: number }).__loopAmbienceGraceUntil =
+        Date.now() + 2600;
 
       try {
         const ctx = new AudioCtx();
@@ -417,6 +431,9 @@ export default function App() {
     const nodes = reverbNodesRef.current;
     if (!nodes) return;
 
+    (window as unknown as { __loopAmbienceGraceUntil?: number }).__loopAmbienceGraceUntil =
+      Date.now() + 2000;
+
     if (nodes.ctx.state === 'suspended') {
       void nodes.ctx.resume().catch(() => {});
     }
@@ -425,7 +442,7 @@ export default function App() {
     const dry = 1 - wet * 0.35;
     nodes.dryGain.gain.setTargetAtTime(dry, nodes.ctx.currentTime, 0.08);
     nodes.wetGain.gain.setTargetAtTime(wet * 0.72, nodes.ctx.currentTime, 0.08);
-  }, [reverbAmount]);
+  }, [reverbAmount, showNotice]);
 
   // Load custom cover art blob URL for the active track when available
   useEffect(() => {
@@ -922,6 +939,13 @@ export default function App() {
         }, 2600);
       },
       onPauseTransient: () => {
+        // Ignore transient focus blips caused by Loop starting its own Rain/Ambient/Reverb audio
+        const graceUntil =
+          (window as unknown as { __loopAmbienceGraceUntil?: number }).__loopAmbienceGraceUntil ?? 0;
+        if (Date.now() < graceUntil) {
+          attemptResumeIfNeeded();
+          return;
+        }
         // Short message ping / notification / brief alert: remember to auto-resume smoothly
         const audio = audioRef.current;
         if (audio && (!audio.paused || !manualPauseRef.current)) {
@@ -945,6 +969,13 @@ export default function App() {
         }
       },
       onFocusLoss: () => {
+        // Ignore focus loss caused by Loop's own Web AudioContext (Rain/Storm/Reverb) inside Android WebView!
+        const graceUntil =
+          (window as unknown as { __loopAmbienceGraceUntil?: number }).__loopAmbienceGraceUntil ?? 0;
+        if (Date.now() < graceUntil) {
+          attemptResumeIfNeeded();
+          return;
+        }
         // Another media app intentionally took over audio
         clearAutoTimers();
         manualPauseRef.current = true;
@@ -1238,6 +1269,8 @@ export default function App() {
             if (isQuotaError(persistErr)) {
               quotaHit = true;
             }
+            lastErrorMsg =
+              persistErr instanceof Error ? persistErr.message : 'Could not save file on device.';
           }
 
           const record: TrackRecord = {
@@ -1341,8 +1374,10 @@ export default function App() {
         );
       } else if (sessionOnlyCount > 0 && newlyAdded.length > 0) {
         showNotice(
-          `Added “${newlyAdded[0].title}” for this session (could not copy into app storage).`,
-          5500
+          lastErrorMsg
+            ? `Playing for this session — ${lastErrorMsg}`
+            : `Added “${newlyAdded[0].title}” for this session (could not copy into app storage).`,
+          6000
         );
       } else if (newlyAdded.length > 0) {
         showNotice(
@@ -1916,7 +1951,16 @@ export default function App() {
 
   const handleAudioError = () => {
     setIsPlaying(false);
-    showNotice('This audio format could not be played by your browser.');
+    const code = audioRef.current?.error?.code;
+    if (code === 2) {
+      showNotice('Could not read the saved audio file. Try re-adding it once.', 5500);
+    } else if (code === 3) {
+      showNotice('Audio file could not be decoded. Re-add the song or try MP3/M4A.', 5500);
+    } else if (code === 4) {
+      showNotice('Saved file is missing or unsupported. Re-add it once to save offline.', 5500);
+    } else {
+      showNotice('Could not play this audio file. Try re-adding it once.', 5500);
+    }
   };
 
   // Drag & drop audio files anywhere on desktop

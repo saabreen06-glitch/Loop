@@ -5,6 +5,7 @@ const NATIVE_DIR = 'loop-tracks';
 const OPFS_DIR = 'loop-tracks';
 // Must be divisible by 3 so every base64 chunk has zero mid-file '=' padding when appended
 const CHUNK_BYTES = 512 * 1023;
+const WHOLE_READ_FALLBACK_LIMIT = 35 * 1024 * 1024;
 
 export interface PersistedAudioLocation {
   nativePath?: string;
@@ -48,6 +49,33 @@ export function supportsOPFS(): boolean {
   );
 }
 
+async function writeNativeFromBytes(relativePath: string, bytes: Uint8Array): Promise<void> {
+  let offset = 0;
+  let isFirstChunk = true;
+
+  while (offset < bytes.length) {
+    const end = Math.min(offset + CHUNK_BYTES, bytes.length);
+    const base64 = uint8ToBase64(bytes.subarray(offset, end));
+
+    if (isFirstChunk) {
+      await Filesystem.writeFile({
+        path: relativePath,
+        data: base64,
+        directory: Directory.Data,
+        recursive: true,
+      });
+      isFirstChunk = false;
+    } else {
+      await Filesystem.appendFile({
+        path: relativePath,
+        data: base64,
+        directory: Directory.Data,
+      });
+    }
+    offset = end;
+  }
+}
+
 /**
  * Saves an audio/media File permanently to disk using small chunks (~512 KB RAM peak):
  * - On Capacitor Android/iOS APK: private app storage (`Directory.Data/loop-tracks/...`),
@@ -65,45 +93,70 @@ export async function saveAudioFilePermanently(
   if (isNativeAndroidOrIOS()) {
     const relativePath = `${NATIVE_DIR}/${fileName}`;
     try {
-      let offset = 0;
-      let isFirstChunk = true;
-
-      while (offset < file.size) {
-        const end = Math.min(offset + CHUNK_BYTES, file.size);
-        const buf = await file.slice(offset, end).arrayBuffer();
-        const base64 = uint8ToBase64(new Uint8Array(buf));
-
-        if (isFirstChunk) {
-          await Filesystem.writeFile({
-            path: relativePath,
-            data: base64,
-            directory: Directory.Data,
-            recursive: true,
-          });
-          isFirstChunk = false;
-        } else {
-          await Filesystem.appendFile({
-            path: relativePath,
-            data: base64,
-            directory: Directory.Data,
-          });
+      let wroteFromSlices = false;
+      try {
+        if (file.size <= 0) {
+          throw new Error('Selected file is empty (0 bytes).');
         }
-        offset = end;
+        let offset = 0;
+        let isFirstChunk = true;
+
+        while (offset < file.size) {
+          const end = Math.min(offset + CHUNK_BYTES, file.size);
+          const buf = await file.slice(offset, end).arrayBuffer();
+          const base64 = uint8ToBase64(new Uint8Array(buf));
+
+          if (isFirstChunk) {
+            await Filesystem.writeFile({
+              path: relativePath,
+              data: base64,
+              directory: Directory.Data,
+              recursive: true,
+            });
+            isFirstChunk = false;
+          } else {
+            await Filesystem.appendFile({
+              path: relativePath,
+              data: base64,
+              directory: Directory.Data,
+            });
+          }
+          offset = end;
+        }
+        wroteFromSlices = true;
+      } catch (sliceErr) {
+        // Some Android content:// URIs reject random slicing; retry once via sequential read
+        if (file.size > 0 && file.size <= WHOLE_READ_FALLBACK_LIMIT) {
+          const fullBuf = await file.arrayBuffer();
+          await writeNativeFromBytes(relativePath, new Uint8Array(fullBuf));
+          wroteFromSlices = true;
+        } else {
+          throw sliceErr;
+        }
       }
 
-      if (file.size === 0) {
-        throw new Error('Selected file is empty.');
+      if (!wroteFromSlices) {
+        throw new Error('Could not write song bytes to app storage.');
+      }
+
+      // Verify the file exists and is non-empty on disk before returning
+      const stat = await Filesystem.stat({
+        path: relativePath,
+        directory: Directory.Data,
+      });
+      if (!stat || stat.size === 0) {
+        throw new Error('Saved file ended up empty.');
       }
 
       return { nativePath: relativePath };
-    } catch {
-      // Remove any partially written file
+    } catch (err) {
       try {
         await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data });
       } catch {
         // Ignore cleanup errors
       }
-      throw new Error('Could not copy song into private app storage.');
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+      throw new Error(`Could not copy song into private app storage${detail}.`);
     }
   }
 
