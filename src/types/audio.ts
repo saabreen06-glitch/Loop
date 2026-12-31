@@ -19,6 +19,8 @@ export interface TrackMeta {
   hasCover?: boolean;
   sourceUrl?: string;
   youtubeId?: string;
+  nativePath?: string;
+  opfsPath?: string;
 }
 
 export interface TrackRecord extends TrackMeta {

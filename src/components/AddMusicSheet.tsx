@@ -44,6 +44,41 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
 
   if (!isOpen) return null;
 
+  const TERMUX_BASES = ['http://127.0.0.1:5000', 'http://localhost:5000'];
+
+  const fetchWithTimeout = async (endpoint: string, init: RequestInit, timeoutMs: number) => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(endpoint, { ...init, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  const handleTestTermux = async () => {
+    setTermuxStatus('loading');
+    setTermuxMessage('Checking local Termux server...');
+    let reachedStatus: number | null = null;
+    for (const base of TERMUX_BASES) {
+      try {
+        const res = await fetchWithTimeout(`${base}/`, { method: 'GET' }, 4500);
+        reachedStatus = res.status;
+        setTermuxStatus('success');
+        setTermuxMessage(`Connected to ${base} (HTTP ${res.status}). Ready to send links.`);
+        return;
+      } catch {
+        // Try next loopback host
+      }
+    }
+    setTermuxStatus('error');
+    setTermuxMessage(
+      reachedStatus
+        ? `Termux answered with HTTP ${reachedStatus}. Check that /convert accepts POST requests with CORS.`
+        : 'Cannot reach port 5000 on this phone. Make sure your Termux server is running, bound to 127.0.0.1:5000 (or 0.0.0.0:5000), and has CORS enabled (Access-Control-Allow-Origin: *).'
+    );
+  };
+
   const handleTermuxConvert = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = termuxUrl.trim();
@@ -56,33 +91,63 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
     setTermuxStatus('loading');
     setTermuxMessage(null);
 
-    try {
-      const response = await fetch('http://127.0.0.1:5000/convert', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: trimmed }),
-      });
+    let lastNetworkError: string | null = null;
+    let sawTimeout = false;
 
-      let data: { status?: string; error?: string; message?: string } = {};
+    for (const base of TERMUX_BASES) {
       try {
-        data = (await response.json()) as { status?: string; error?: string; message?: string };
-      } catch {
-        // Non-JSON response body
-      }
+        const response = await fetchWithTimeout(
+          `${base}/convert`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: trimmed }),
+          },
+          90_000
+        );
 
-      if (response.ok && data.status === 'ok') {
-        setTermuxStatus('success');
-        setTermuxMessage('Saved to Downloads/Loop — tap Upload to play it');
-        setTermuxUrl('');
-      } else {
+        let data: { status?: string; error?: string; message?: string } = {};
+        const rawText = await response.text();
+        try {
+          data = JSON.parse(rawText) as { status?: string; error?: string; message?: string };
+        } catch {
+          if (rawText.trim()) data = { message: rawText.trim().slice(0, 180) };
+        }
+
+        if (response.ok && data.status === 'ok') {
+          setTermuxStatus('success');
+          setTermuxMessage('Saved to Downloads/Loop — tap Choose audio file to add it permanently.');
+          setTermuxUrl('');
+          return;
+        }
+
         setTermuxStatus('error');
         setTermuxMessage(
-          data.error || data.message || 'Termux converter returned an unexpected response.'
+          data.error ||
+            data.message ||
+            `Termux server returned HTTP ${response.status}. Check your Termux terminal window for the exact error.`
         );
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          sawTimeout = true;
+          break;
+        }
+        lastNetworkError = err instanceof Error ? err.message : 'Network error';
       }
-    } catch {
-      setTermuxStatus('error');
-      setTermuxMessage('Could not reach http://127.0.0.1:5000. Make sure your Termux server is running.');
+    }
+
+    setTermuxStatus('error');
+    if (sawTimeout) {
+      setTermuxMessage('Termux took longer than 90 seconds to reply. Check the Termux terminal window.');
+    } else {
+      const isHttpsPage =
+        typeof window !== 'undefined' && window.location.protocol === 'https:';
+      setTermuxMessage(
+        isHttpsPage
+          ? `Blocked or unreachable (${lastNetworkError || 'no reply'}). Use the latest Android APK (which allows local 127.0.0.1 HTTP), make sure Termux is running on port 5000, and check CORS headers.`
+          : `Could not reach http://127.0.0.1:5000 (${lastNetworkError || 'no reply'}). Make sure your Termux server is running on port 5000.`
+      );
     }
   };
 
@@ -301,20 +366,30 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
               className="w-full h-11 px-3.5 rounded-xl bg-[#030812] border border-[#93c5fd]/18 text-sm text-[#e8f0fe] placeholder:text-[#93c5fd]/35 focus:outline-none focus:border-[#60a5fa] disabled:opacity-50"
             />
 
-            <button
-              type="submit"
-              disabled={termuxStatus === 'loading' || !termuxUrl.trim()}
-              className="w-full min-h-[44px] rounded-xl bg-[#10264a] hover:bg-[#18386b] disabled:opacity-45 text-sm font-medium text-[#dbeafe] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              {termuxStatus === 'loading' ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#93c5fd]" />
-                  <span>Converting...</span>
-                </>
-              ) : (
-                <span>Convert &amp; Save</span>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={termuxStatus === 'loading' || !termuxUrl.trim()}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#10264a] hover:bg-[#18386b] disabled:opacity-45 text-sm font-medium text-[#dbeafe] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                {termuxStatus === 'loading' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#93c5fd]" />
+                    <span>Working...</span>
+                  </>
+                ) : (
+                  <span>Convert &amp; Save</span>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={termuxStatus === 'loading'}
+                onClick={() => void handleTestTermux()}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[#07152b] hover:bg-[#0e2447] border border-[#93c5fd]/14 disabled:opacity-45 text-xs font-medium text-[#bfdbfe] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                Test server
+              </button>
+            </div>
 
             {termuxMessage && (
               <p

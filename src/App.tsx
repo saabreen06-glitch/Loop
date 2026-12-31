@@ -29,9 +29,17 @@ import {
   savePlaylist,
   saveSetting,
   saveTrack,
+  saveTrackMeta,
   updateTrackDetails,
   updateTrackDuration,
 } from './lib/db';
+import {
+  deletePersistedAudioFile,
+  getOPFSAudioFile,
+  isNativeAndroidOrIOS,
+  resolveNativeAudioUrl,
+  saveAudioFilePermanently,
+} from './lib/audioStorage';
 import {
   createId,
   formatCountdown,
@@ -220,13 +228,17 @@ export default function App() {
 
     async function boot() {
       try {
-        const [savedTracks, savedPlaylists, savedSettings] = await Promise.all([
+        const [tracksRes, playlistsRes, settingsRes] = await Promise.allSettled([
           getAllTrackMeta(),
           getPlaylists(),
           getAllSettings(),
         ]);
 
         if (cancelled) return;
+
+        const savedTracks = tracksRes.status === 'fulfilled' ? tracksRes.value : [];
+        const savedPlaylists = playlistsRes.status === 'fulfilled' ? playlistsRes.value : [];
+        const savedSettings = settingsRes.status === 'fulfilled' ? settingsRes.value : {};
 
         setTracks(savedTracks);
         setPlaylists(savedPlaylists);
@@ -513,13 +525,34 @@ export default function App() {
 
         if (meta?.sourceUrl) {
           audio.src = meta.sourceUrl;
+        } else if (meta?.nativePath) {
+          const nativeUrl = await resolveNativeAudioUrl(meta.nativePath);
+          if (cancelled) return;
+          if (nativeUrl) {
+            audio.src = nativeUrl;
+          } else {
+            const fallbackBlob = sessionBlobsRef.current.get(targetTrackId) ?? (await getTrackBlob(targetTrackId));
+            if (cancelled) return;
+            if (!fallbackBlob) {
+              showNotice('Re-add this song once to save it permanently inside Loop.', 5500);
+              return;
+            }
+            const nextUrl = URL.createObjectURL(fallbackBlob);
+            objectUrlRef.current = nextUrl;
+            audio.src = nextUrl;
+          }
         } else {
-          const blob =
-            sessionBlobsRef.current.get(targetTrackId) ?? (await getTrackBlob(targetTrackId));
+          let blob: Blob | null = sessionBlobsRef.current.get(targetTrackId) ?? null;
+          if (!blob && meta?.opfsPath) {
+            blob = await getOPFSAudioFile(meta.opfsPath);
+          }
+          if (!blob) {
+            blob = await getTrackBlob(targetTrackId);
+          }
           if (cancelled) return;
 
           if (!blob) {
-            showNotice('This file could not be loaded from local storage.');
+            showNotice('Re-add this song once to save it permanently inside Loop.', 5500);
             return;
           }
 
@@ -1189,6 +1222,24 @@ export default function App() {
             setDuration(0);
           }
 
+          // Persist song bytes permanently on disk in small ~512 KB chunks:
+          // Android/iOS APK -> private Directory.Data (survives app close, swipe-away, reboot)
+          // Web/PWA -> OPFS (or safe IndexedDB Blob fallback for files <= 60 MB)
+          let nativePath: string | undefined;
+          let opfsPath: string | undefined;
+          let savedPermanently = false;
+
+          try {
+            const loc = await saveAudioFilePermanently(id, file, inferredType);
+            nativePath = loc.nativePath;
+            opfsPath = loc.opfsPath;
+            savedPermanently = Boolean(nativePath || opfsPath);
+          } catch (persistErr) {
+            if (isQuotaError(persistErr)) {
+              quotaHit = true;
+            }
+          }
+
           const record: TrackRecord = {
             id,
             title,
@@ -1198,17 +1249,30 @@ export default function App() {
             mimeType: inferredType,
             fileName: file.name || `${title}`,
             addedAt: Date.now() + newlyAdded.length,
-            blob: file,
+            nativePath,
+            opfsPath,
           };
 
-          // Persist the File handle directly to IndexedDB (no arrayBuffer copy / no Base64 / no localStorage)
           try {
-            await saveTrack(record);
+            if (savedPermanently) {
+              // Audio file already lives safely on disk — store only lightweight metadata in IndexedDB
+              await saveTrackMeta(record);
+            } else if (!isNativeAndroidOrIOS() && file.size <= 60 * 1024 * 1024) {
+              // Web fallback when OPFS isn't available: clone bytes into a real Blob (not a temp File URI)
+              const bytes = await file.arrayBuffer();
+              await saveTrack({ ...record, blob: new Blob([bytes], { type: inferredType }) });
+              savedPermanently = true;
+            } else {
+              await saveTrackMeta(record);
+              sessionOnlyCount += 1;
+            }
           } catch (storageErr) {
             if (isQuotaError(storageErr)) {
               quotaHit = true;
             }
-            sessionOnlyCount += 1;
+            if (!savedPermanently) {
+              sessionOnlyCount += 1;
+            }
           }
 
           newlyAdded.push({
@@ -1220,6 +1284,8 @@ export default function App() {
             mimeType: record.mimeType,
             fileName: record.fileName,
             addedAt: record.addedAt,
+            nativePath: record.nativePath,
+            opfsPath: record.opfsPath,
           });
         } catch (err) {
           lastErrorMsg =
@@ -1268,21 +1334,21 @@ export default function App() {
         void refreshStorageStats();
       }
 
-      if (quotaHit && newlyAdded.length > 0) {
+      if (quotaHit && sessionOnlyCount > 0 && newlyAdded.length > 0) {
         showNotice(
-          'Storage is full, so this song is playing directly from your device for this session.',
+          'Storage is full, so this song is playing for this session only.',
           5500
         );
       } else if (sessionOnlyCount > 0 && newlyAdded.length > 0) {
         showNotice(
-          `Loaded “${newlyAdded[0].title}” directly for this session.`,
-          5000
+          `Added “${newlyAdded[0].title}” for this session (could not copy into app storage).`,
+          5500
         );
       } else if (newlyAdded.length > 0) {
         showNotice(
           newlyAdded.length === 1
-            ? `Added “${newlyAdded[0].title}”.`
-            : `Added ${newlyAdded.length} tracks.`
+            ? `Saved “${newlyAdded[0].title}” offline.`
+            : `Saved ${newlyAdded.length} songs offline.`
         );
       } else {
         showNotice(lastErrorMsg || 'Could not read the selected file.');
@@ -1483,10 +1549,17 @@ export default function App() {
     [activePlaylistId, showNotice]
   );
 
-  // Delete a track from IndexedDB and any playlist references
+  // Delete a track from permanent disk storage, IndexedDB, and any playlist references
   const handleDeleteTrack = useCallback(
     async (trackId: string) => {
+      const targetMeta = stateRef.current.tracks.find((t) => t.id === trackId);
       sessionBlobsRef.current.delete(trackId);
+      if (targetMeta?.nativePath || targetMeta?.opfsPath) {
+        void deletePersistedAudioFile({
+          nativePath: targetMeta.nativePath,
+          opfsPath: targetMeta.opfsPath,
+        });
+      }
       try {
         await deleteTrackRecord(trackId);
       } catch {

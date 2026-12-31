@@ -218,6 +218,10 @@ jobs:
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       WebSettings settings = getBridge().getWebView().getSettings();
                       settings.setMediaPlaybackRequiresUserGesture(false);
+                      settings.setDomStorageEnabled(true);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                          settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                      }
                   }
 
                   audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
