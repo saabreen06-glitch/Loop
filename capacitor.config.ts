@@ -15,6 +15,12 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: 'https',
   },
+  plugins: {
+    MediaSession: {
+      // Keep the Android mediaPlayback foreground service active so Loop isn't killed on screen lock
+      foregroundService: 'always',
+    },
+  },
 };
 
 export default config;

@@ -77,7 +77,8 @@ jobs:
               "android.permission.INTERNET",
               "android.permission.WAKE_LOCK",
               "android.permission.FOREGROUND_SERVICE",
-              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.POST_NOTIFICATIONS"
             ];
             const missing = perms
               .filter((p) => !xml.includes(p))
@@ -88,6 +89,8 @@ jobs:
               fs.writeFileSync(manifestPath, xml, "utf8");
             }
           '
+          echo "Merged AndroidManifest permissions:"
+          grep "uses-permission" android/app/src/main/AndroidManifest.xml || true
 
       - name: Apply Loop app icon to Android launcher mipmaps
         run: |
