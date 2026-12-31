@@ -41,6 +41,7 @@ import {
 import { RainEngine, createRoomReverbImpulse } from './lib/atmosphere';
 import type {
   AmbientSoundId,
+  DiscStyle,
   PlaylistRecord,
   RepeatMode,
   StorageStats,
@@ -68,6 +69,7 @@ import {
 } from './lib/mediaSession';
 
 const VINYL_ARTWORK_SRC = '/src/assets/images/still_blue_vinyl_art_1798668204286.jpg';
+const CENTER_GIF_SRC = '/055940e5c2d8cf261bf11d4e3eea0da1.gif';
 const RAIN_BACKDROP_SRC = '/src/assets/images/rain_window_backdrop_1798668204874.jpg';
 const FADE_OUT_MS = 10_000;
 const FILE_INPUT_ID = 'loop-file-input';
@@ -82,6 +84,9 @@ export default function App() {
   const pendingSeekRef = useRef<number | null>(null);
   const shouldAutoPlayRef = useRef(false);
   const pausedByTransientLossRef = useRef(false);
+  const manualPauseRef = useRef(true);
+  const transientResumeTimerRef = useRef<number | null>(null);
+  const duckRestoreTimerRef = useRef<number | null>(null);
   const timerEndRef = useRef<number | null>(null);
   const baseVolumeRef = useRef<number>(0.85);
   const noticeTimeoutRef = useRef<number | null>(null);
@@ -118,6 +123,7 @@ export default function App() {
   const [rainEnabled, setRainEnabled] = useState(false);
   const [rainVolume, setRainVolume] = useState(0.35);
   const [ambientSound, setAmbientSound] = useState<AmbientSoundId>('rain');
+  const [discStyle, setDiscStyle] = useState<DiscStyle>('vinyl');
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [reverbAmount, setReverbAmount] = useState(0);
   const [loopStart, setLoopStart] = useState<number | null>(null);
@@ -245,6 +251,9 @@ export default function App() {
           savedSettings.ambientSound === 'wind'
         ) {
           setAmbientSound(savedSettings.ambientSound);
+        }
+        if (savedSettings.discStyle === 'vinyl' || savedSettings.discStyle === 'gif') {
+          setDiscStyle(savedSettings.discStyle);
         }
         if (typeof savedSettings.playbackRate === 'number') {
           setPlaybackRate(Math.max(0.75, Math.min(1.25, savedSettings.playbackRate)));
@@ -574,14 +583,22 @@ export default function App() {
         void reverbNodesRef.current.ctx.resume().catch(() => {});
       }
       try {
+        manualPauseRef.current = false;
         void ensureNotificationPermission();
         syncMediaPlaybackState('playing');
         await audio.play();
       } catch {
+        manualPauseRef.current = true;
         syncMediaPlaybackState('paused');
         showNotice('Playback was blocked by the browser. Tap Play again.');
       }
     } else {
+      manualPauseRef.current = true;
+      pausedByTransientLossRef.current = false;
+      if (transientResumeTimerRef.current) {
+        window.clearTimeout(transientResumeTimerRef.current);
+        transientResumeTimerRef.current = null;
+      }
       audio.pause();
       syncMediaPlaybackState('paused');
     }
@@ -709,6 +726,7 @@ export default function App() {
       play: () => {
         const audio = audioRef.current;
         if (!audio) return;
+        manualPauseRef.current = false;
         audio.volume = baseVolumeRef.current;
         void ensureNotificationPermission();
         syncMediaPlaybackState('playing');
@@ -717,12 +735,24 @@ export default function App() {
         });
       },
       pause: () => {
+        manualPauseRef.current = true;
+        pausedByTransientLossRef.current = false;
+        if (transientResumeTimerRef.current) {
+          window.clearTimeout(transientResumeTimerRef.current);
+          transientResumeTimerRef.current = null;
+        }
         audioRef.current?.pause();
         syncMediaPlaybackState('paused');
       },
       stop: () => {
         const audio = audioRef.current;
         if (!audio) return;
+        manualPauseRef.current = true;
+        pausedByTransientLossRef.current = false;
+        if (transientResumeTimerRef.current) {
+          window.clearTimeout(transientResumeTimerRef.current);
+          transientResumeTimerRef.current = null;
+        }
         audio.pause();
         audio.currentTime = 0;
         setCurrentTime(0);
@@ -782,10 +812,46 @@ export default function App() {
     syncMediaPlaybackState(isPlaying ? 'playing' : 'paused');
   }, [isPlaying]);
 
-  // Native Android AudioFocus (duck on notifications, auto-resume after calls)
+  // Native Android AudioFocus (duck on notifications, auto-resume after message pings/calls)
   // & Bluetooth / wired earphone unplug auto-pause (ACTION_AUDIO_BECOMING_NOISY)
   useEffect(() => {
+    const clearAutoTimers = () => {
+      if (transientResumeTimerRef.current) {
+        window.clearTimeout(transientResumeTimerRef.current);
+        transientResumeTimerRef.current = null;
+      }
+      if (duckRestoreTimerRef.current) {
+        window.clearTimeout(duckRestoreTimerRef.current);
+        duckRestoreTimerRef.current = null;
+      }
+    };
+
+    const restoreVolume = () => {
+      const audio = audioRef.current;
+      const isFading =
+        timerEndRef.current !== null && timerEndRef.current - Date.now() <= FADE_OUT_MS;
+      if (audio && !isFading) {
+        audio.volume = baseVolumeRef.current;
+      }
+      ytStageRef.current?.setVolume(baseVolumeRef.current);
+    };
+
+    const attemptResumeIfNeeded = () => {
+      const audio = audioRef.current;
+      if (manualPauseRef.current || !audio || audio.ended || !audio.src) return;
+      if (!audio.paused) return;
+      pausedByTransientLossRef.current = false;
+      audio.loop = stateRef.current.repeatMode === 'one';
+      restoreVolume();
+      syncMediaPlaybackState('playing');
+      void audio.play().catch(() => {
+        syncMediaPlaybackState('paused');
+      });
+    };
+
     const pauseForDisconnect = () => {
+      clearAutoTimers();
+      manualPauseRef.current = true;
       pausedByTransientLossRef.current = false;
       let wasPlaying = false;
       const audio = audioRef.current;
@@ -807,41 +873,48 @@ export default function App() {
         pauseForDisconnect();
       },
       onDuck: () => {
-        // Notification popped up: softly dip volume and KEEP PLAYING
+        // Notification popped up: softly dip volume, KEEP PLAYING, and auto-restore volume
         const audio = audioRef.current;
         if (audio && !audio.paused) {
           audio.volume = Math.max(0.05, baseVolumeRef.current * 0.25);
         }
         ytStageRef.current?.setVolume(Math.max(0.05, baseVolumeRef.current * 0.25));
+        if (duckRestoreTimerRef.current) {
+          window.clearTimeout(duckRestoreTimerRef.current);
+        }
+        duckRestoreTimerRef.current = window.setTimeout(() => {
+          duckRestoreTimerRef.current = null;
+          restoreVolume();
+          attemptResumeIfNeeded();
+        }, 2600);
       },
       onPauseTransient: () => {
-        // Short phone call / voice note: pause cleanly and remember to auto-resume
+        // Short message ping / notification / brief alert: remember to auto-resume smoothly
         const audio = audioRef.current;
-        if (audio && !audio.paused) {
+        if (audio && (!audio.paused || !manualPauseRef.current)) {
           pausedByTransientLossRef.current = true;
           audio.pause();
           syncMediaPlaybackState('paused');
+          if (transientResumeTimerRef.current) {
+            window.clearTimeout(transientResumeTimerRef.current);
+          }
+          transientResumeTimerRef.current = window.setTimeout(() => {
+            transientResumeTimerRef.current = null;
+            attemptResumeIfNeeded();
+          }, 1900);
         }
       },
       onFocusGain: () => {
-        // Restore full volume and resume if paused strictly by a temporary call/alert
-        const audio = audioRef.current;
-        const isFading =
-          timerEndRef.current !== null && timerEndRef.current - Date.now() <= FADE_OUT_MS;
-        if (audio && !isFading) {
-          audio.volume = baseVolumeRef.current;
-        }
-        ytStageRef.current?.setVolume(baseVolumeRef.current);
-        if (pausedByTransientLossRef.current && audio) {
-          pausedByTransientLossRef.current = false;
-          audio.loop = stateRef.current.repeatMode === 'one';
-          syncMediaPlaybackState('playing');
-          void audio.play().catch(() => {
-            syncMediaPlaybackState('paused');
-          });
+        clearAutoTimers();
+        restoreVolume();
+        if (pausedByTransientLossRef.current || !manualPauseRef.current) {
+          attemptResumeIfNeeded();
         }
       },
       onFocusLoss: () => {
+        // Another media app intentionally took over audio
+        clearAutoTimers();
+        manualPauseRef.current = true;
         pausedByTransientLossRef.current = false;
         audioRef.current?.pause();
         ytStageRef.current?.pause();
@@ -906,6 +979,12 @@ export default function App() {
 
       if (remaining <= 0) {
         timerEndRef.current = null;
+        manualPauseRef.current = true;
+        pausedByTransientLossRef.current = false;
+        if (transientResumeTimerRef.current) {
+          window.clearTimeout(transientResumeTimerRef.current);
+          transientResumeTimerRef.current = null;
+        }
         setTimerMinutes(null);
         setTimerRemainingMs(null);
         if (audio) {
@@ -1822,7 +1901,12 @@ export default function App() {
           if (audio) {
             audio.loop = stateRef.current.repeatMode === 'one';
           }
+          manualPauseRef.current = false;
           pausedByTransientLossRef.current = false;
+          if (transientResumeTimerRef.current) {
+            window.clearTimeout(transientResumeTimerRef.current);
+            transientResumeTimerRef.current = null;
+          }
           setIsPlaying(true);
           void ensureNotificationPermission();
           syncMediaPlaybackState('playing');
@@ -1830,6 +1914,31 @@ export default function App() {
         onPause={() => {
           setIsPlaying(false);
           syncMediaPlaybackState('paused');
+          // Safety net: if a message notification silently paused WebView audio without user intent,
+          // automatically resume instead of forcing the user to reopen the app.
+          const audio = audioRef.current;
+          if (!manualPauseRef.current && audio && !audio.ended && audio.src) {
+            if (transientResumeTimerRef.current) {
+              window.clearTimeout(transientResumeTimerRef.current);
+            }
+            transientResumeTimerRef.current = window.setTimeout(() => {
+              transientResumeTimerRef.current = null;
+              const currentAudio = audioRef.current;
+              if (
+                !manualPauseRef.current &&
+                currentAudio &&
+                currentAudio.paused &&
+                !currentAudio.ended &&
+                currentAudio.src
+              ) {
+                currentAudio.loop = stateRef.current.repeatMode === 'one';
+                syncMediaPlaybackState('playing');
+                void currentAudio.play().catch(() => {
+                  syncMediaPlaybackState('paused');
+                });
+              }
+            }, 1100);
+          }
         }}
         onLoadedMetadata={handleLoadedMetadata}
         onTimeUpdate={handleTimeUpdate}
@@ -2035,7 +2144,13 @@ export default function App() {
             <VinylDisc
               isPlaying={isPlaying}
               hasTrack={Boolean(currentTrack)}
-              artworkSrc={currentCoverUrl || VINYL_ARTWORK_SRC}
+              artworkSrc={
+                discStyle === 'gif'
+                  ? CENTER_GIF_SRC
+                  : currentCoverUrl || VINYL_ARTWORK_SRC
+              }
+              fallbackArtworkSrc={currentCoverUrl || VINYL_ARTWORK_SRC}
+              isGif={discStyle === 'gif'}
               progressRatio={progressRatio}
               repeatOneActive={repeatMode === 'one'}
               onPrimaryClick={() => void togglePlayPause()}
@@ -2394,6 +2509,11 @@ export default function App() {
         onRainVolumeChange={(val) => {
           setRainVolume(val);
           void saveSetting('rainVolume', val);
+        }}
+        discStyle={discStyle}
+        onDiscStyleChange={(style) => {
+          setDiscStyle(style);
+          void saveSetting('discStyle', style);
         }}
         playbackRate={playbackRate}
         onPlaybackRateChange={(rate) => {

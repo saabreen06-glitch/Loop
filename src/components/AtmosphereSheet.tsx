@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { formatTime } from '../lib/format';
 import { AMBIENT_SOUNDS } from '../lib/atmosphere';
-import type { AmbientSoundId } from '../types/audio';
+import type { AmbientSoundId, DiscStyle } from '../types/audio';
 
 interface AtmosphereSheetProps {
   isOpen: boolean;
@@ -23,6 +23,8 @@ interface AtmosphereSheetProps {
   onToggleRain: () => void;
   onSelectSound: (sound: AmbientSoundId) => void;
   onRainVolumeChange: (val: number) => void;
+  discStyle: DiscStyle;
+  onDiscStyleChange: (style: DiscStyle) => void;
   playbackRate: number;
   onPlaybackRateChange: (rate: number) => void;
   reverbAmount: number;
@@ -63,6 +65,8 @@ export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
   onToggleRain,
   onSelectSound,
   onRainVolumeChange,
+  discStyle,
+  onDiscStyleChange,
   playbackRate,
   onPlaybackRateChange,
   reverbAmount,
@@ -334,6 +338,48 @@ export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
                 >
                   {formatTime(loopEnd !== null ? loopEnd : currentTime)}
                 </span>
+              </button>
+            </div>
+          </section>
+
+          <div className="border-t border-[#93c5fd]/10" />
+
+          {/* 4. Spinning Center Disc (Existing Vinyl or Animated GIF) */}
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-sm font-medium text-[#e8f0fe]">Center disc</h3>
+              <p className="text-xs text-[#93c5fd]/55 mt-0.5">
+                Switch between your vinyl art and animated GIF
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onDiscStyleChange('vinyl')}
+                aria-pressed={discStyle === 'vinyl'}
+                className={`min-h-[44px] rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  discStyle === 'vinyl'
+                    ? 'bg-[#2563eb] text-white shadow-[0_0_18px_rgba(37,99,235,0.4)]'
+                    : 'bg-[#0d1c36] text-[#93c5fd]/80 hover:text-[#dbeafe] hover:bg-[#142b52]'
+                }`}
+              >
+                <Disc3 className="w-4 h-4 shrink-0" />
+                <span>Vinyl</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onDiscStyleChange('gif')}
+                aria-pressed={discStyle === 'gif'}
+                className={`min-h-[44px] rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  discStyle === 'gif'
+                    ? 'bg-[#2563eb] text-white shadow-[0_0_18px_rgba(37,99,235,0.4)]'
+                    : 'bg-[#0d1c36] text-[#93c5fd]/80 hover:text-[#dbeafe] hover:bg-[#142b52]'
+                }`}
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Animated GIF</span>
               </button>
             </div>
           </section>

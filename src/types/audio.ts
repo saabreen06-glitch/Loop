@@ -2,6 +2,8 @@ export type RepeatMode = 'one' | 'playlist' | 'off';
 
 export type AmbientSoundId = 'rain' | 'storm' | 'ocean' | 'fireplace' | 'vinyl' | 'wind';
 
+export type DiscStyle = 'vinyl' | 'gif';
+
 /** Duration in minutes for the sleep timer, or null for unlimited playback. */
 export type TimerMinutes = 15 | 30 | 60 | 120 | null;
 
@@ -41,6 +43,7 @@ export interface PlayerSettings {
   lastPosition: number;
   rainVolume: number;
   ambientSound?: AmbientSoundId;
+  discStyle?: DiscStyle;
   playbackRate: number;
 }
 

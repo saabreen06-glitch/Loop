@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3, Upload } from 'lucide-react';
 
 interface VinylDiscProps {
   isPlaying: boolean;
   hasTrack: boolean;
   artworkSrc: string;
+  fallbackArtworkSrc?: string;
+  isGif?: boolean;
   progressRatio: number;
   repeatOneActive: boolean;
   onPrimaryClick: () => void;
@@ -15,12 +17,26 @@ export const VinylDisc: React.FC<VinylDiscProps> = ({
   isPlaying,
   hasTrack,
   artworkSrc,
+  fallbackArtworkSrc,
+  isGif = false,
   progressRatio,
   repeatOneActive,
   onPrimaryClick,
   trackTitle,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+    setFallbackFailed(false);
+  }, [artworkSrc, fallbackArtworkSrc]);
+
+  const resolvedSrc = !imgFailed
+    ? artworkSrc
+    : fallbackArtworkSrc && !fallbackFailed
+      ? fallbackArtworkSrc
+      : null;
 
   // Subtle circular progress arc painted right around the outer rim of the vinyl
   const clamped = Math.max(0, Math.min(1, progressRatio || 0));
@@ -99,14 +115,19 @@ export const VinylDisc: React.FC<VinylDiscProps> = ({
           {/* Full-bleed midnight vinyl base */}
           <div className="absolute inset-0 bg-[#050b16]" />
 
-          {/* Rainy midnight blue artwork inside the record */}
-          {!imgFailed ? (
+          {/* Spinning vinyl artwork or animated GIF */}
+          {resolvedSrc ? (
             <img
-              src={artworkSrc}
-              alt="Midnight blue rain droplets glowing on dark glass"
+              src={resolvedSrc}
+              alt={isGif ? 'Animated center disc artwork' : 'Midnight blue vinyl artwork'}
               referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover opacity-90 scale-[1.03]"
+              onError={() => {
+                if (!imgFailed) setImgFailed(true);
+                else setFallbackFailed(true);
+              }}
+              className={`absolute inset-0 w-full h-full object-cover scale-[1.03] ${
+                isGif && !imgFailed ? 'opacity-100' : 'opacity-90'
+              }`}
             />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_35%_30%,#1e4e8c_0%,#0a1e3f_48%,#030711_100%)]">
@@ -114,8 +135,8 @@ export const VinylDisc: React.FC<VinylDiscProps> = ({
             </div>
           )}
 
-          {/* Concentric physical vinyl grooves */}
-          <div className="vinyl-grooves absolute inset-0" />
+          {/* Concentric physical vinyl grooves (subtle over animated GIF so motion stays crisp) */}
+          <div className={`vinyl-grooves absolute inset-0 ${isGif && !imgFailed ? 'opacity-35' : ''}`} />
 
           {/* Inner glossy label ring */}
           <div className="absolute inset-[18%] rounded-full border border-[#93c5fd]/20 shadow-[inset_0_0_24px_rgba(2,6,14,0.75)]" />

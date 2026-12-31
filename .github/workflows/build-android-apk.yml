@@ -57,6 +57,58 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Bundle custom app logo and center GIF from repo root or public/
+        run: |
+          # Copy animated center GIF into public/ so Vite bundles it into dist/
+          GIF_SRC=""
+          if [ -f "055940e5c2d8cf261bf11d4e3eea0da1.gif" ]; then
+            GIF_SRC="055940e5c2d8cf261bf11d4e3eea0da1.gif"
+          elif [ -f "public/055940e5c2d8cf261bf11d4e3eea0da1.gif" ]; then
+            GIF_SRC="public/055940e5c2d8cf261bf11d4e3eea0da1.gif"
+          fi
+          if [ -n "$GIF_SRC" ]; then
+            echo "Found center GIF at: $GIF_SRC"
+            if [ "$GIF_SRC" != "public/055940e5c2d8cf261bf11d4e3eea0da1.gif" ]; then
+              cp "$GIF_SRC" "public/055940e5c2d8cf261bf11d4e3eea0da1.gif"
+            fi
+          fi
+
+          # Convert custom app logo (1798679579169~2.jpg) into web & Android PNG icons
+          LOGO_SRC=""
+          if [ -f "1798679579169~2.jpg" ]; then
+            LOGO_SRC="1798679579169~2.jpg"
+          elif [ -f "public/1798679579169~2.jpg" ]; then
+            LOGO_SRC="public/1798679579169~2.jpg"
+          fi
+          if [ -n "$LOGO_SRC" ]; then
+            IM_CMD=""
+            if command -v magick >/dev/null 2>&1; then
+              IM_CMD="magick"
+            elif command -v convert >/dev/null 2>&1; then
+              IM_CMD="convert"
+            else
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null 2>&1 || true
+              if command -v magick >/dev/null 2>&1; then
+                IM_CMD="magick"
+              elif command -v convert >/dev/null 2>&1; then
+                IM_CMD="convert"
+              fi
+            fi
+            if [ -n "$IM_CMD" ]; then
+              echo "Applying custom app logo from: $LOGO_SRC using $IM_CMD"
+              "$IM_CMD" "$LOGO_SRC" -resize 512x512^ -gravity center -extent 512x512 public/pwa-512x512.png
+              "$IM_CMD" "$LOGO_SRC" -resize 192x192^ -gravity center -extent 192x192 public/pwa-192x192.png
+              "$IM_CMD" "$LOGO_SRC" -resize 420x420^ -gravity center -extent 420x420 -background "#02050a" -gravity center -extent 512x512 public/pwa-maskable-512x512.png
+              "$IM_CMD" "$LOGO_SRC" -resize 180x180^ -gravity center -extent 180x180 public/apple-touch-icon.png
+              "$IM_CMD" "$LOGO_SRC" -define icon:auto-resize=64,48,32,16 public/favicon.ico || true
+            else
+              echo "ERROR: ImageMagick not available to convert $LOGO_SRC"
+              exit 1
+            fi
+          else
+            echo "Custom logo 1798679579169~2.jpg not found; keeping existing public/pwa-512x512.png"
+          fi
+
       - name: Build web app
         run: npm run build
 
@@ -113,6 +165,8 @@ jobs:
           import android.media.AudioManager;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.os.PowerManager;
           import android.webkit.WebSettings;
           import androidx.core.content.ContextCompat;
@@ -123,11 +177,17 @@ jobs:
               private AudioFocusRequest focusRequest;
               private PowerManager.WakeLock wakeLock;
               private boolean noisyReceiverRegistered = false;
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private final Runnable regainFocusRunnable = () -> {
+                  requestPlaybackAudioFocus();
+                  notifyWeb("onFocusGain");
+              };
 
               private final BroadcastReceiver becomingNoisyReceiver = new BroadcastReceiver() {
                   @Override
                   public void onReceive(Context context, Intent intent) {
                       if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                          mainHandler.removeCallbacks(regainFocusRunnable);
                           notifyWeb("onBecomingNoisy");
                       }
                   }
@@ -135,12 +195,18 @@ jobs:
 
               private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
                   if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                      mainHandler.removeCallbacks(regainFocusRunnable);
                       notifyWeb("onDuck");
+                      mainHandler.postDelayed(regainFocusRunnable, 2600L);
                   } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                      mainHandler.removeCallbacks(regainFocusRunnable);
                       notifyWeb("onPauseTransient");
+                      mainHandler.postDelayed(regainFocusRunnable, 1900L);
                   } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                      mainHandler.removeCallbacks(regainFocusRunnable);
                       notifyWeb("onFocusGain");
                   } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                      mainHandler.removeCallbacks(regainFocusRunnable);
                       notifyWeb("onFocusLoss");
                   }
               };
@@ -192,6 +258,7 @@ jobs:
 
               @Override
               public void onDestroy() {
+                  mainHandler.removeCallbacks(regainFocusRunnable);
                   if (noisyReceiverRegistered) {
                       try {
                           unregisterReceiver(becomingNoisyReceiver);
@@ -255,15 +322,21 @@ jobs:
 
       - name: Apply Loop app icon to Android launcher mipmaps
         run: |
-          if command -v convert >/dev/null 2>&1 && [ -f "public/pwa-512x512.png" ]; then
+          IM_CMD=""
+          if command -v magick >/dev/null 2>&1; then
+            IM_CMD="magick"
+          elif command -v convert >/dev/null 2>&1; then
+            IM_CMD="convert"
+          fi
+          if [ -n "$IM_CMD" ] && [ -f "public/pwa-512x512.png" ]; then
             generate_icon() {
               local dir="android/app/src/main/res/$1"
               local size="$2"
               local fg_size="$3"
               if [ -d "$dir" ]; then
-                convert public/pwa-512x512.png -resize "${size}x${size}" "$dir/ic_launcher.png" || true
-                convert public/pwa-512x512.png -resize "${size}x${size}" "$dir/ic_launcher_round.png" || true
-                convert public/pwa-512x512.png -resize "${fg_size}x${fg_size}" "$dir/ic_launcher_foreground.png" || true
+                "$IM_CMD" public/pwa-512x512.png -resize "${size}x${size}" "$dir/ic_launcher.png" || true
+                "$IM_CMD" public/pwa-512x512.png -resize "${size}x${size}" "$dir/ic_launcher_round.png" || true
+                "$IM_CMD" public/pwa-512x512.png -resize "${fg_size}x${fg_size}" "$dir/ic_launcher_foreground.png" || true
               fi
             }
             generate_icon mipmap-mdpi 48 108
