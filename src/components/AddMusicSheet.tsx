@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { FileAudio, FolderOpen, HardDrive, Link2, Upload, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  FileAudio,
+  FolderOpen,
+  HardDrive,
+  Link2,
+  Loader2,
+  Terminal,
+  Upload,
+  X,
+} from 'lucide-react';
 import { extractYouTubeVideoId } from '../lib/youtube';
 
 interface AddMusicSheetProps {
@@ -28,8 +38,53 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [termuxUrl, setTermuxUrl] = useState('');
+  const [termuxStatus, setTermuxStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const handleTermuxConvert = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = termuxUrl.trim();
+    if (!trimmed) {
+      setTermuxStatus('error');
+      setTermuxMessage('Paste a media URL first.');
+      return;
+    }
+
+    setTermuxStatus('loading');
+    setTermuxMessage(null);
+
+    try {
+      const response = await fetch('http://127.0.0.1:5000/convert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+
+      let data: { status?: string; error?: string; message?: string } = {};
+      try {
+        data = (await response.json()) as { status?: string; error?: string; message?: string };
+      } catch {
+        // Non-JSON response body
+      }
+
+      if (response.ok && data.status === 'ok') {
+        setTermuxStatus('success');
+        setTermuxMessage('Saved to Downloads/Loop — tap Upload to play it');
+        setTermuxUrl('');
+      } else {
+        setTermuxStatus('error');
+        setTermuxMessage(
+          data.error || data.message || 'Termux converter returned an unexpected response.'
+        );
+      }
+    } catch {
+      setTermuxStatus('error');
+      setTermuxMessage('Could not reach http://127.0.0.1:5000. Make sure your Termux server is running.');
+    }
+  };
 
   const handleLinkSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +141,7 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
       aria-label="Add music"
     >
       <div
-        className="animate-sheet-in w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#061021] border-t sm:border border-[#93c5fd]/16 p-6 pb-safe shadow-2xl space-y-5"
+        className="animate-sheet-in w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#061021] border-t sm:border border-[#93c5fd]/16 p-6 pb-safe shadow-2xl space-y-5 max-h-[88dvh] overflow-y-auto loop-scroll"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden w-10 h-1 rounded-full bg-[#93c5fd]/25 mx-auto -mt-2" />
@@ -208,6 +263,75 @@ export const AddMusicSheet: React.FC<AddMusicSheetProps> = ({
             )}
           </div>
         </div>
+
+        {/* Quiet divider */}
+        <div className="flex items-center gap-3 text-xs text-[#93c5fd]/45">
+          <div className="flex-1 h-px bg-[#93c5fd]/12" />
+          <span>local helper</span>
+          <div className="flex-1 h-px bg-[#93c5fd]/12" />
+        </div>
+
+        {/* Option 3: Link to MP3 (Local Termux Server) */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
+            <div>
+              <h3 className="text-sm font-medium text-[#e8f0fe]">Link to MP3 (Termux)</h3>
+              <p className="text-xs text-[#93c5fd]/55 mt-0.5">
+                Sends link to your local Termux helper on this phone
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleTermuxConvert(e)} className="space-y-2.5">
+            <input
+              type="url"
+              inputMode="url"
+              value={termuxUrl}
+              disabled={termuxStatus === 'loading'}
+              onChange={(e) => {
+                setTermuxUrl(e.target.value);
+                if (termuxStatus !== 'idle') {
+                  setTermuxStatus('idle');
+                  setTermuxMessage(null);
+                }
+              }}
+              placeholder="https://... media URL"
+              aria-label="Media URL for Termux converter"
+              className="w-full h-11 px-3.5 rounded-xl bg-[#030812] border border-[#93c5fd]/18 text-sm text-[#e8f0fe] placeholder:text-[#93c5fd]/35 focus:outline-none focus:border-[#60a5fa] disabled:opacity-50"
+            />
+
+            <button
+              type="submit"
+              disabled={termuxStatus === 'loading' || !termuxUrl.trim()}
+              className="w-full min-h-[44px] rounded-xl bg-[#10264a] hover:bg-[#18386b] disabled:opacity-45 text-sm font-medium text-[#dbeafe] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              {termuxStatus === 'loading' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#93c5fd]" />
+                  <span>Converting...</span>
+                </>
+              ) : (
+                <span>Convert &amp; Save</span>
+              )}
+            </button>
+
+            {termuxMessage && (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`text-xs leading-relaxed flex items-start gap-1.5 ${
+                  termuxStatus === 'success' ? 'text-[#93c5fd]' : 'text-[#fda4af]'
+                }`}
+              >
+                {termuxStatus === 'success' && (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#60a5fa]" />
+                )}
+                <span>{termuxMessage}</span>
+              </p>
+            )}
+          </form>
+        </section>
       </div>
     </div>
   );

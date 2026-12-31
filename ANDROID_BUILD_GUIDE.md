@@ -57,6 +57,8 @@ In Android Studio, open `android/app/src/main/AndroidManifest.xml` and make sure
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 ```
 
+And inside the `<application>` tag (if you use the optional local Termux helper at `http://127.0.0.1:5000`), make sure `android:usesCleartextTraffic="true"` is set.
+
 ---
 
 ## 4. Test on Your Android Phone (APK)

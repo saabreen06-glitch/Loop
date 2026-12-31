@@ -1,13 +1,27 @@
 import React from 'react';
-import { CloudRain, RotateCcw, Sparkles, X } from 'lucide-react';
+import {
+  CloudLightning,
+  CloudRain,
+  Disc3,
+  Flame,
+  RotateCcw,
+  Sparkles,
+  Waves,
+  Wind,
+  X,
+} from 'lucide-react';
 import { formatTime } from '../lib/format';
+import { AMBIENT_SOUNDS } from '../lib/atmosphere';
+import type { AmbientSoundId } from '../types/audio';
 
 interface AtmosphereSheetProps {
   isOpen: boolean;
   onClose: () => void;
   rainEnabled: boolean;
+  activeSound: AmbientSoundId;
   rainVolume: number;
   onToggleRain: () => void;
+  onSelectSound: (sound: AmbientSoundId) => void;
   onRainVolumeChange: (val: number) => void;
   playbackRate: number;
   onPlaybackRateChange: (rate: number) => void;
@@ -31,12 +45,23 @@ const SPEED_OPTIONS = [
   { value: 0.78, label: '0.78x' },
 ];
 
+const SOUND_ICONS: Record<AmbientSoundId, React.ComponentType<{ className?: string }>> = {
+  rain: CloudRain,
+  storm: CloudLightning,
+  ocean: Waves,
+  fireplace: Flame,
+  vinyl: Disc3,
+  wind: Wind,
+};
+
 export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
   isOpen,
   onClose,
   rainEnabled,
+  activeSound,
   rainVolume,
   onToggleRain,
+  onSelectSound,
   onRainVolumeChange,
   playbackRate,
   onPlaybackRateChange,
@@ -57,6 +82,7 @@ export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
   const rainPct = `${Math.round(rainVolume * 100)}%`;
   const reverbPct = `${Math.round(reverbAmount * 100)}%`;
   const isSlowedActive = Math.abs(playbackRate - 1) > 0.01 || reverbAmount > 0.01;
+  const activeMeta = AMBIENT_SOUNDS.find((s) => s.id === activeSound) ?? AMBIENT_SOUNDS[0];
 
   return (
     <div
@@ -93,13 +119,13 @@ export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
         </div>
 
         <div className="px-6 pb-6 space-y-6">
-          {/* 1. Ambient Rain Layer */}
-          <section className="space-y-3">
+          {/* 1. Offline Ambient Soundscapes */}
+          <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-medium text-[#e8f0fe]">Ambient rain</h3>
-                <p className="text-xs text-[#93c5fd]/55 mt-0.5">
-                  Soft midnight rainfall generated locally
+              <div className="min-w-0">
+                <h3 className="text-sm font-medium text-[#e8f0fe]">Ambient sound</h3>
+                <p className="text-xs text-[#93c5fd]/55 mt-0.5 truncate">
+                  {rainEnabled ? activeMeta.description : 'Tap any sound to layer behind your music'}
                 </p>
               </div>
               <button
@@ -116,11 +142,37 @@ export const AtmosphereSheet: React.FC<AtmosphereSheetProps> = ({
               </button>
             </div>
 
+            <div className="grid grid-cols-3 gap-2">
+              {AMBIENT_SOUNDS.map((sound) => {
+                const Icon = SOUND_ICONS[sound.id];
+                const isSelected = activeSound === sound.id;
+                const isPlayingThis = rainEnabled && isSelected;
+                return (
+                  <button
+                    key={sound.id}
+                    type="button"
+                    onClick={() => onSelectSound(sound.id)}
+                    aria-pressed={isPlayingThis}
+                    className={`min-h-[54px] px-2 rounded-2xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      isPlayingThis
+                        ? 'bg-[#2563eb] text-white shadow-[0_0_18px_rgba(37,99,235,0.42)]'
+                        : isSelected
+                          ? 'bg-[#122a50] text-[#dbeafe] ring-1 ring-[#60a5fa]/35'
+                          : 'bg-[#0d1c36] text-[#93c5fd]/80 hover:text-[#dbeafe] hover:bg-[#142b52]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="whitespace-nowrap">{sound.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="flex items-center gap-3">
-              <span className="text-xs text-[#93c5fd]/60 w-16 shrink-0">Rain level</span>
+              <span className="text-xs text-[#93c5fd]/60 w-16 shrink-0">Level</span>
               <input
                 type="range"
-                aria-label="Ambient rain volume"
+                aria-label="Ambient sound volume"
                 min={0}
                 max={1}
                 step={0.01}

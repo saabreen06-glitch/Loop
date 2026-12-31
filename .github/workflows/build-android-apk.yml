@@ -86,11 +86,172 @@ jobs:
               .join("\n");
             if (missing) {
               xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
-              fs.writeFileSync(manifestPath, xml, "utf8");
             }
+            if (/android:usesCleartextTraffic\s*=/.test(xml)) {
+              xml = xml.replace(/android:usesCleartextTraffic\s*=\s*"[^"]*"/, "android:usesCleartextTraffic=\"true\"");
+            } else {
+              xml = xml.replace(/<application(\s)/, "<application android:usesCleartextTraffic=\"true\"$1");
+            }
+            fs.writeFileSync(manifestPath, xml, "utf8");
           '
           echo "Merged AndroidManifest permissions:"
-          grep "uses-permission" android/app/src/main/AndroidManifest.xml || true
+          grep -E "uses-permission|usesCleartextTraffic" android/app/src/main/AndroidManifest.xml || true
+
+      - name: Configure native MainActivity for Bluetooth unplug, notification ducking, and background playback
+        run: |
+          MAIN_DIR="android/app/src/main/java/com/loopplayer/app"
+          mkdir -p "$MAIN_DIR"
+          cat <<'JAVA' > "$MAIN_DIR/MainActivity.java"
+          package com.loopplayer.app;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.media.AudioAttributes;
+          import android.media.AudioFocusRequest;
+          import android.media.AudioManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.PowerManager;
+          import android.webkit.WebSettings;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              private AudioManager audioManager;
+              private AudioFocusRequest focusRequest;
+              private PowerManager.WakeLock wakeLock;
+              private boolean noisyReceiverRegistered = false;
+
+              private final BroadcastReceiver becomingNoisyReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                          notifyWeb("onBecomingNoisy");
+                      }
+                  }
+              };
+
+              private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+                  if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                      notifyWeb("onDuck");
+                  } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                      notifyWeb("onPauseTransient");
+                  } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                      notifyWeb("onFocusGain");
+                  } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                      notifyWeb("onFocusLoss");
+                  }
+              };
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebSettings settings = getBridge().getWebView().getSettings();
+                      settings.setMediaPlaybackRequiresUserGesture(false);
+                  }
+
+                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  requestPlaybackAudioFocus();
+
+                  PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                  if (pm != null) {
+                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Loop::AudioPlaybackLock");
+                      wakeLock.setReferenceCounted(false);
+                  }
+
+                  IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+                  ContextCompat.registerReceiver(
+                      this,
+                      becomingNoisyReceiver,
+                      filter,
+                      ContextCompat.RECEIVER_NOT_EXPORTED
+                  );
+                  noisyReceiverRegistered = true;
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  requestPlaybackAudioFocus();
+                  if (wakeLock != null && wakeLock.isHeld()) {
+                      wakeLock.release();
+                  }
+              }
+
+              @Override
+              public void onPause() {
+                  super.onPause();
+                  if (wakeLock != null && !wakeLock.isHeld()) {
+                      wakeLock.acquire(6L * 60L * 60L * 1000L);
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (noisyReceiverRegistered) {
+                      try {
+                          unregisterReceiver(becomingNoisyReceiver);
+                      } catch (IllegalArgumentException ignored) {
+                      }
+                      noisyReceiverRegistered = false;
+                  }
+                  abandonPlaybackAudioFocus();
+                  if (wakeLock != null && wakeLock.isHeld()) {
+                      wakeLock.release();
+                  }
+                  super.onDestroy();
+              }
+
+              private void requestPlaybackAudioFocus() {
+                  if (audioManager == null) return;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      if (focusRequest == null) {
+                          AudioAttributes attrs = new AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                              .build();
+                          focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                              .setAudioAttributes(attrs)
+                              .setAcceptsDelayedFocusGain(true)
+                              .setWillPauseWhenDucked(false)
+                              .setOnAudioFocusChangeListener(focusChangeListener)
+                              .build();
+                      }
+                      audioManager.requestAudioFocus(focusRequest);
+                  } else {
+                      audioManager.requestAudioFocus(
+                          focusChangeListener,
+                          AudioManager.STREAM_MUSIC,
+                          AudioManager.AUDIOFOCUS_GAIN
+                      );
+                  }
+              }
+
+              private void abandonPlaybackAudioFocus() {
+                  if (audioManager == null) return;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                      audioManager.abandonAudioFocusRequest(focusRequest);
+                  } else {
+                      audioManager.abandonAudioFocus(focusChangeListener);
+                  }
+              }
+
+              private void notifyWeb(final String handlerName) {
+                  runOnUiThread(() -> {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          String js = "window.__loopNativeAudio && window.__loopNativeAudio."
+                              + handlerName + " && window.__loopNativeAudio." + handlerName + "();";
+                          getBridge().getWebView().evaluateJavascript(js, null);
+                      }
+                  });
+              }
+          }
+          JAVA
+          head -n 20 "$MAIN_DIR/MainActivity.java"
 
       - name: Apply Loop app icon to Android launcher mipmaps
         run: |

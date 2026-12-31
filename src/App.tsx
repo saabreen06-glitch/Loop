@@ -40,6 +40,7 @@ import {
 } from './lib/format';
 import { RainEngine, createRoomReverbImpulse } from './lib/atmosphere';
 import type {
+  AmbientSoundId,
   PlaylistRecord,
   RepeatMode,
   StorageStats,
@@ -80,6 +81,7 @@ export default function App() {
   const directLoadedTrackIdRef = useRef<string | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
   const shouldAutoPlayRef = useRef(false);
+  const pausedByTransientLossRef = useRef(false);
   const timerEndRef = useRef<number | null>(null);
   const baseVolumeRef = useRef<number>(0.85);
   const noticeTimeoutRef = useRef<number | null>(null);
@@ -114,7 +116,8 @@ export default function App() {
   const [muted, setMuted] = useState(false);
 
   const [rainEnabled, setRainEnabled] = useState(false);
-  const [rainVolume, setRainVolume] = useState(0.28);
+  const [rainVolume, setRainVolume] = useState(0.35);
+  const [ambientSound, setAmbientSound] = useState<AmbientSoundId>('rain');
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [reverbAmount, setReverbAmount] = useState(0);
   const [loopStart, setLoopStart] = useState<number | null>(null);
@@ -233,6 +236,16 @@ export default function App() {
         if (typeof savedSettings.rainVolume === 'number') {
           setRainVolume(Math.max(0, Math.min(1, savedSettings.rainVolume)));
         }
+        if (
+          savedSettings.ambientSound === 'rain' ||
+          savedSettings.ambientSound === 'storm' ||
+          savedSettings.ambientSound === 'ocean' ||
+          savedSettings.ambientSound === 'fireplace' ||
+          savedSettings.ambientSound === 'vinyl' ||
+          savedSettings.ambientSound === 'wind'
+        ) {
+          setAmbientSound(savedSettings.ambientSound);
+        }
         if (typeof savedSettings.playbackRate === 'number') {
           setPlaybackRate(Math.max(0.75, Math.min(1.25, savedSettings.playbackRate)));
         }
@@ -332,7 +345,7 @@ export default function App() {
     }
   }, [playbackRate, currentTrackId]);
 
-  // Manage Ambient Rain engine cleanly in sync with user toggle & sleep timer fade
+  // Manage ambient soundscape engine cleanly in sync with user selection & sleep timer fade
   useEffect(() => {
     if (!rainEnabled) {
       rainEngineRef.current?.stop();
@@ -341,8 +354,8 @@ export default function App() {
     if (!rainEngineRef.current) {
       rainEngineRef.current = new RainEngine();
     }
-    void rainEngineRef.current.start(rainVolume);
-  }, [rainEnabled, rainVolume]);
+    void rainEngineRef.current.start(rainVolume, ambientSound);
+  }, [rainEnabled, rainVolume, ambientSound]);
 
   // Lazy-connect dreamy room reverb only when the user actually turns reverb above 0
   useEffect(() => {
@@ -768,6 +781,110 @@ export default function App() {
   useEffect(() => {
     syncMediaPlaybackState(isPlaying ? 'playing' : 'paused');
   }, [isPlaying]);
+
+  // Native Android AudioFocus (duck on notifications, auto-resume after calls)
+  // & Bluetooth / wired earphone unplug auto-pause (ACTION_AUDIO_BECOMING_NOISY)
+  useEffect(() => {
+    const pauseForDisconnect = () => {
+      pausedByTransientLossRef.current = false;
+      let wasPlaying = false;
+      const audio = audioRef.current;
+      if (audio && !audio.paused) {
+        audio.pause();
+        wasPlaying = true;
+      }
+      if (stateRef.current.currentTrackId) {
+        ytStageRef.current?.pause();
+      }
+      syncMediaPlaybackState('paused');
+      if (wasPlaying) {
+        showNotice('Paused — earphones disconnected.');
+      }
+    };
+
+    const bridge = {
+      onBecomingNoisy: () => {
+        pauseForDisconnect();
+      },
+      onDuck: () => {
+        // Notification popped up: softly dip volume and KEEP PLAYING
+        const audio = audioRef.current;
+        if (audio && !audio.paused) {
+          audio.volume = Math.max(0.05, baseVolumeRef.current * 0.25);
+        }
+        ytStageRef.current?.setVolume(Math.max(0.05, baseVolumeRef.current * 0.25));
+      },
+      onPauseTransient: () => {
+        // Short phone call / voice note: pause cleanly and remember to auto-resume
+        const audio = audioRef.current;
+        if (audio && !audio.paused) {
+          pausedByTransientLossRef.current = true;
+          audio.pause();
+          syncMediaPlaybackState('paused');
+        }
+      },
+      onFocusGain: () => {
+        // Restore full volume and resume if paused strictly by a temporary call/alert
+        const audio = audioRef.current;
+        const isFading =
+          timerEndRef.current !== null && timerEndRef.current - Date.now() <= FADE_OUT_MS;
+        if (audio && !isFading) {
+          audio.volume = baseVolumeRef.current;
+        }
+        ytStageRef.current?.setVolume(baseVolumeRef.current);
+        if (pausedByTransientLossRef.current && audio) {
+          pausedByTransientLossRef.current = false;
+          audio.loop = stateRef.current.repeatMode === 'one';
+          syncMediaPlaybackState('playing');
+          void audio.play().catch(() => {
+            syncMediaPlaybackState('paused');
+          });
+        }
+      },
+      onFocusLoss: () => {
+        pausedByTransientLossRef.current = false;
+        audioRef.current?.pause();
+        ytStageRef.current?.pause();
+        syncMediaPlaybackState('paused');
+      },
+    };
+
+    (window as unknown as { __loopNativeAudio?: typeof bridge }).__loopNativeAudio = bridge;
+
+    // Web browser fallback: detect Bluetooth/headphone unplug via mediaDevices devicechange
+    let prevOutputCount: number | null = null;
+    const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    const handleDeviceChange = async () => {
+      if (!mediaDevices?.enumerateDevices) return;
+      try {
+        const devices = await mediaDevices.enumerateDevices();
+        const outputs = devices.filter((d) => d.kind === 'audiooutput').length;
+        if (prevOutputCount !== null && outputs < prevOutputCount) {
+          pauseForDisconnect();
+        }
+        prevOutputCount = outputs;
+      } catch {
+        // Ignore browsers blocking enumerateDevices
+      }
+    };
+
+    if (mediaDevices?.enumerateDevices && mediaDevices.addEventListener) {
+      void mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          prevOutputCount = devices.filter((d) => d.kind === 'audiooutput').length;
+        })
+        .catch(() => {});
+      mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    }
+
+    return () => {
+      delete (window as unknown as { __loopNativeAudio?: typeof bridge }).__loopNativeAudio;
+      if (mediaDevices?.removeEventListener) {
+        mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+      }
+    };
+  }, [showNotice]);
 
   // Drift-free sleep timer with smooth 10-second fade-out
   useEffect(() => {
@@ -1461,6 +1578,23 @@ export default function App() {
     if (loopStart !== null && loopEnd !== null && loopEnd > loopStart + 0.5 && time >= loopEnd) {
       audio.currentTime = loopStart;
       setCurrentTime(loopStart);
+      if (audio.paused) {
+        void audio.play().catch(() => {});
+      }
+      return;
+    }
+
+    // Bulletproof Repeat One guard for Android WebViews that stall at the last ~150ms of blob URLs
+    if (
+      stateRef.current.repeatMode === 'one' &&
+      Number.isFinite(audio.duration) &&
+      audio.duration > 2 &&
+      time >= audio.duration - 0.15
+    ) {
+      audio.loop = true;
+      audio.currentTime = loopStart ?? 0;
+      setCurrentTime(loopStart ?? 0);
+      void audio.play().catch(() => {});
       return;
     }
 
@@ -1571,23 +1705,43 @@ export default function App() {
   const handleEnded = () => {
     const { repeatMode: mode, queue: activeQueue, currentTrackId: activeId } = stateRef.current;
 
-    // In Repeat One mode, native audio.loop handles seamless looping.
-    // This fallback ensures looping even if a browser ever fires 'ended'.
+    // Bulletproof Repeat One: restart immediately (with retry if focus briefly blipped)
     if (mode === 'one') {
+      const activeMeta =
+        activeQueue.find((t) => t.id === activeId) ??
+        stateRef.current.tracks.find((t) => t.id === activeId);
+      if (activeMeta?.youtubeId) {
+        ytStageRef.current?.seekTo(loopStart ?? 0);
+        ytStageRef.current?.play();
+        setCurrentTime(loopStart ?? 0);
+        return;
+      }
+
       const audio = audioRef.current;
       if (audio) {
-        audio.currentTime = 0;
-        void audio.play().catch(() => {});
+        const restartAt = loopStart ?? 0;
+        audio.loop = true;
+        audio.currentTime = restartAt;
+        setCurrentTime(restartAt);
+        audio.play().catch(() => {
+          window.setTimeout(() => {
+            const retryAudio = audioRef.current;
+            if (!retryAudio || stateRef.current.repeatMode !== 'one') return;
+            retryAudio.loop = true;
+            retryAudio.currentTime = restartAt;
+            void retryAudio.play().catch(() => {});
+          }, 150);
+        });
       }
       return;
     }
 
-    // In Repeat Playlist mode, advance strictly in order and loop around.
+    // In Repeat Playlist mode, advance strictly in order and loop around forever.
     if (mode === 'playlist' && activeQueue.length > 0) {
       if (activeQueue.length === 1) {
         const audio = audioRef.current;
         if (audio) {
-          audio.currentTime = 0;
+          audio.currentTime = loopStart ?? 0;
           void audio.play().catch(() => {});
         }
         return;
@@ -1664,6 +1818,11 @@ export default function App() {
         playsInline
         loop={repeatMode === 'one'}
         onPlay={() => {
+          const audio = audioRef.current;
+          if (audio) {
+            audio.loop = stateRef.current.repeatMode === 'one';
+          }
+          pausedByTransientLossRef.current = false;
           setIsPlaying(true);
           void ensureNotificationPermission();
           syncMediaPlaybackState('playing');
@@ -2220,8 +2379,18 @@ export default function App() {
         isOpen={isAtmosphereOpen}
         onClose={() => setIsAtmosphereOpen(false)}
         rainEnabled={rainEnabled}
+        activeSound={ambientSound}
         rainVolume={rainVolume}
         onToggleRain={() => setRainEnabled((prev) => !prev)}
+        onSelectSound={(sound) => {
+          if (rainEnabled && ambientSound === sound) {
+            setRainEnabled(false);
+            return;
+          }
+          setAmbientSound(sound);
+          void saveSetting('ambientSound', sound);
+          setRainEnabled(true);
+        }}
         onRainVolumeChange={(val) => {
           setRainVolume(val);
           void saveSetting('rainVolume', val);
